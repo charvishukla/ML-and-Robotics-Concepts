@@ -106,16 +106,48 @@ class MultiHeadAttention(nn.Module):
         return out, weights
 
 
-
+# A transformer block
 class Block(nn.Module):
-    def __init__(self, C, h, pre_norm=True):
+    def __init__(self, d_model, h, pre_norm=True):
         super().__init__()
         # attention, 2 LayerNorms, MLP: C -> 4C -> GELU -> C
+        self.d_model = d_model
+        self.h = h
+        self.MHA = MultiHeadAttention(d_model=d_model, h=h)
+        self.layer_norm1 = nn.LayerNorm(d_model)
+        self.layer_norm2 = nn.LayerNorm(d_model)
+
+        self.MLP = nn.Sequential(
+            nn.Linear(d_model, 4 * d_model), 
+            nn.GELU(), 
+            nn.Linear(4 * d_model, d_model)
+        )
+        self.pre_norm = pre_norm
+
 
     def forward(self, x, pad_mask=None):
-        # pre-norm:  x = x + f(norm(x))
-        # post-norm: x = norm(x + f(x))
-        raise NotImplementedError
+        X, _ = self.MHA(x, pad_mask)
+
+        if self.pre_norm:
+            # pre-norm:  x = x + f(norm(x))
+            # FIRST NORM THEN ADD 
+            ln1 = self.layer_norm1(x)
+            attention_output, _ = self.MHA(ln1, pad_mask)
+            x = x + attention_output
+            ln2 = self.layer_norm2(x)
+            x = x + self.MLP(ln2)
+            
+        else:
+            # post-norm: x = norm(x + f(x))
+            attention_output, _ = self.MHA(x, pad_mask) 
+            x = x + attention_output
+            ln1 = self.layer_norm1(x)
+            mlp_out = self.MLP(ln1)
+            x = x + mlp_out
+            x = self.layer_norm2(x)
+        return x
+
+
 
 
 
@@ -172,3 +204,21 @@ pad = torch.tensor([[1, 1, 1, 1, 1],
                     dtype=torch.bool)
 _, wp = mha(x, pad)
 assert (wp[1, :, :, 3:] == 0).all()
+
+
+
+#######################################
+######### TESTING 3. ##################
+#######################################
+# 6. Both block variants
+for pre in (True, False):
+    assert Block(C, h, pre)(x).shape == x.shape
+
+# 7. Why we scale by sqrt(d)
+for d in (4, 64, 512):
+    q, k = torch.randn(10000, 1, d), torch.randn(10000, 10, d)
+    s = (q * k).sum(-1)
+    print(d, s.var().item(),
+          s.softmax(-1).max(-1).values.mean().item(),
+          (s / math.sqrt(d)).softmax(-1).max(-1).values.mean().item())
+print("all passed")
